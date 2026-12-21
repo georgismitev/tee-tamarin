@@ -1,4 +1,6 @@
-FROM ubuntu:26.04
+# check=skip=FromPlatformFlagConstDisallowed
+
+FROM --platform=linux/amd64 ubuntu:26.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 
