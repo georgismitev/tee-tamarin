@@ -1,0 +1,170 @@
+/*
+	This protocol lets two people, 
+	I (the initiator) and R (the responder), 
+	prove to each other that they are really there.
+    
+    protocol NSLPK3 {
+       1. I -> R: {'1',ni,I}pk(R)
+       2. I <- R: {'2',ni,nr,R}pk(I)
+       3. I -> R: {'3',nr}pk(R)
+    }
+
+    I - Initiator
+    R - Responder
+    ni - nonce, Initiator
+    nr - nonce, Responder
+
+*/
+
+theory NeedhamSchroederLowe
+begin
+
+builtins: asymmetric-encryption
+
+rule register_pk:
+    let
+        publickeyIR = pk(~privatekeyIR)
+    in
+    [ 
+        Fr(~privatekeyIR)
+    ]
+    -->
+    [
+        !Ltk($IR, ~privatekeyIR), 
+        !Pk($IR, publickeyIR),
+        Out(publickeyIR)
+    ]
+
+rule message_1:
+    let
+        i_to_r_message_1 = aenc{ <'1', ~ni, $Initiator> }publickeyR
+    in
+    [ 
+        !Ltk($Initiator, ~privatekeyI), 
+        !Pk($Responder, publickeyR),
+        Fr(~ni)
+    ]
+    --[ Message_1_Log($Initiator, $Responder, ~ni, i_to_r_message_1) ]->
+    [
+        Message_1_Sent($Initiator, ~privatekeyI, publickeyR, ~ni, i_to_r_message_1),
+        Out(i_to_r_message_1) 
+    ]
+
+rule message_2:
+    let
+        i_to_r_message_1 = aenc{ <'1', ni, $Initiator> }pk(~privatekeyR)
+        r_to_i_message_2 = aenc{ <'2', ni, ~nr, $Responder> }publickeyI
+    in
+    [
+        !Ltk($Responder, ~privatekeyR),
+        !Pk($Initiator, publickeyI),
+        Fr(~nr), 
+        In(i_to_r_message_1)
+    ]
+    --[ Message_2_Log($Initiator, $Responder, ni, ~nr, i_to_r_message_1, r_to_i_message_2) ]->
+    [
+        Message_2_Sent($Initiator, $Responder, ~privatekeyR, ni, ~nr, i_to_r_message_1, r_to_i_message_2),
+        Out(r_to_i_message_2) 
+    ]
+
+rule message_3:
+    let
+        r_to_i_message_2 = aenc{ <'2', ni, nr, $Responder> }pk(~privatekeyI)
+        i_to_r_message_3 = aenc{ <'3', nr> }publickeyR
+    in
+    [
+        !Ltk($Initiator, ~privatekeyI),
+        !Pk($Responder, publickeyR),
+        Message_1_Sent($Initiator, ~privatekeyI, publickeyR, ni, i_to_r_message_1),
+        In(r_to_i_message_2)
+    ]
+    --[ Message_3_Log($Initiator, $Responder, ni, nr, r_to_i_message_2, i_to_r_message_3) ]->
+    [
+        Message_3_Sent($Initiator, $Responder, ~privatekeyI, publickeyR, ni, nr, r_to_i_message_2, i_to_r_message_3),
+        Out(i_to_r_message_3)
+    ]
+
+rule message_4:
+    let
+        i_to_r_message_3 = aenc{ <'3', nr> }pk(~privatekeyR)
+    in
+    [ 
+        !Ltk($Responder, ~privatekeyR),
+        Message_2_Sent($Initiator, $Responder, ~privatekeyR, ni, nr, i_to_r_message_1, r_to_i_message_2),
+        In(i_to_r_message_3)
+    ]
+    --[ Message_4_Log($Initiator, $Responder, ni, nr) ]->
+    [ ]
+
+rule reveal_private_key:
+    [ !Ltk(A, privatekey) ]
+    --[ LtkReveal(A) ]->
+    [ Out(privatekey) ]
+
+lemma honest_lowe_run:
+    exists-trace
+    "Ex Initiator Responder ni nr #i.
+        Message_4_Log(Initiator, Responder, ni, nr) @ #i
+        & not(Ex A #r. LtkReveal(A) @ #r)
+        & not(Initiator = Responder)
+    "
+
+lemma origin_of_nonces[sources]:
+    all-traces
+    "
+    (All Initiator Responder ni nr r_to_i_message_2 i_to_r_message_3 #i.
+        (
+            Message_3_Log(Initiator, Responder, ni, nr, r_to_i_message_2, i_to_r_message_3) @ #i
+        )
+        ==>
+        (
+            (Ex #j. KU(nr) @ #j & #j < #i) 
+            | (Ex i_to_r_message_1 #l. Message_2_Log(Initiator, Responder, ni, nr, i_to_r_message_1, r_to_i_message_2) @ #l & #l < #i)
+        )
+    )
+    &
+    (All Initiator Responder ni nr i_to_r_message_1 r_to_i_message_2 #i.
+        (
+            Message_2_Log(Initiator, Responder, ni, nr, i_to_r_message_1, r_to_i_message_2) @ #i
+        )
+        ==>
+        (
+            (Ex #j. KU(ni) @ #j & #j < #i) 
+            | (Ex #l. Message_1_Log(Initiator, Responder, ni, i_to_r_message_1) @ #l & #l < #i)
+        )
+    )
+    "
+
+lemma nonce_secrecy_initiator:
+    all-traces
+    "All Initiator Responder ni nr r_to_i_message_2 i_to_r_message_3 #i.
+        (
+            Message_3_Log(Initiator, Responder, ni, nr, r_to_i_message_2, i_to_r_message_3) @ #i
+        )
+        ==>
+        (
+            (not(Ex #j. K(nr) @ #j) 
+                & not(Ex #k. K(ni) @ #k))
+            |
+            ((Ex #moment1. LtkReveal(Initiator) @ #moment1) 
+                | (Ex #moment2. LtkReveal(Responder) @ #moment2))
+        )
+    "
+
+lemma nonce_secrecy_responder:
+    all-traces
+    "All Initiator Responder ni nr #i.
+        (
+            Message_4_Log(Initiator, Responder, ni, nr) @ #i
+        )
+        ==>
+        (
+            (not(Ex #j. K(nr) @ #j) 
+                & not(Ex #k. K(ni) @ #k))
+            |
+            ((Ex #moment1. LtkReveal(Initiator) @ #moment1) 
+                | (Ex #moment2. LtkReveal(Responder) @ #moment2))
+        )
+    "
+
+end
